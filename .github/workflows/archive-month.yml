@@ -1,0 +1,44 @@
+name: Archive monthly VPF statistics
+
+on:
+  schedule:
+    - cron: '50 20 28-31 * *'
+    - cron: '55 20 28-31 * *'
+    - cron: '59 20 28-31 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vpf-monthly-archive
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Capture current month
+        env:
+          ARCHIVE_FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+        run: node scripts/archive-month.mjs
+
+      - name: Commit fresher snapshot
+        run: |
+          if git diff --quiet -- data/auto-archives.json; then
+            echo "No archive changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/auto-archives.json
+          git commit -m "Archive VPF monthly statistics"
+          git push
