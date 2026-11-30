@@ -2,10 +2,24 @@ name: Archive monthly VPF statistics
 
 on:
   schedule:
-    - cron: '50 20 28-31 * *'
-    - cron: '55 20 28-31 * *'
-    - cron: '59 20 28-31 * *'
+    - cron: '34 23 28-31 * *'
+      timezone: 'Europe/Moscow'
+    - cron: '44 23 28-31 * *'
+      timezone: 'Europe/Moscow'
+    - cron: '49 23 28-31 * *'
+      timezone: 'Europe/Moscow'
   workflow_dispatch:
+    inputs:
+      force_archive:
+        description: 'Force a snapshot outside the normal month-end window'
+        required: false
+        type: boolean
+        default: false
+      wait_until_2359:
+        description: 'Wait until 23:59 Moscow time before capturing'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -17,9 +31,12 @@ concurrency:
 jobs:
   archive:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -28,7 +45,8 @@ jobs:
 
       - name: Capture current month
         env:
-          ARCHIVE_FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+          ARCHIVE_FORCE: ${{ inputs.force_archive && '1' || '0' }}
+          ARCHIVE_WAIT_FOR_FINAL: ${{ (github.event.schedule == '49 23 28-31 * *' || inputs.wait_until_2359) && '1' || '0' }}
         run: node scripts/archive-month.mjs
 
       - name: Commit fresher snapshot
@@ -41,4 +59,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/auto-archives.json
           git commit -m "Archive VPF monthly statistics"
-          git push
+          git pull --rebase origin main
+          git push origin HEAD:main
