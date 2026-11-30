@@ -40,6 +40,21 @@ function isLastDayOfMonth({year,month,day}){
   return getMoscowParts(probe).month!==month;
 }
 
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+async function fetchWithRetry(url,attempts=4){
+  let lastError;
+  for(let attempt=1;attempt<=attempts;attempt++){
+    try{
+      const response=await fetch(`${url}&_=${Date.now()}`,{headers:{'user-agent':'VPF-monthly-archive/2.0'}});
+      if(response.ok)return response;
+      lastError=new Error(`Request failed with HTTP ${response.status}`);
+    }catch(error){lastError=error}
+    if(attempt<attempts)await sleep(1500*attempt);
+  }
+  throw lastError||new Error('Request failed');
+}
+
 function clean(value){return String(value??'').trim();}
 function number(value){
   const parsed=Number(clean(value).replace(/[\s\u00a0]/g,'').replace(',','.'));
@@ -102,21 +117,42 @@ function buildSnapshot(rows,now){
   };
 }
 
-const now=getMoscowParts();
+let now=getMoscowParts();
 const force=process.env.ARCHIVE_FORCE==='1';
-if(!force&&(!isLastDayOfMonth(now)||now.hour!==23||now.minute<50)){
-  console.log(`Skip: Moscow time is ${now.year}-${String(now.month).padStart(2,'0')}-${String(now.day).padStart(2,'0')} ${String(now.hour).padStart(2,'0')}:${String(now.minute).padStart(2,'0')}; not the final archive window.`);
+const waitForFinal=process.env.ARCHIVE_WAIT_FOR_FINAL==='1';
+
+if(!force&&(!isLastDayOfMonth(now)||now.hour!==23||now.minute<30)){
+  console.log(`Skip: Moscow time is ${now.year}-${String(now.month).padStart(2,'0')}-${String(now.day).padStart(2,'0')} ${String(now.hour).padStart(2,'0')}:${String(now.minute).padStart(2,'0')}; not the month-end archive window.`);
   process.exit(0);
 }
 
-const [csvResponse,timeResponse]=await Promise.all([
-  fetch(`${CSV_URL}&_=${Date.now()}`,{headers:{'user-agent':'VPF-monthly-archive/1.0'}}),
-  fetch(`${UPDATE_TIME_URL}&_=${Date.now()}`,{headers:{'user-agent':'VPF-monthly-archive/1.0'}})
-]);
-if(!csvResponse.ok)throw new Error(`Sheet CSV request failed: ${csvResponse.status}`);
-const rows=parseCSV(await csvResponse.text());
-if(!rows.length||!clean(rows[0]?.plus_kubki))throw new Error('Sheet returned no usable monthly data.');
-if(timeResponse.ok&&rows[1]){
+if(waitForFinal&&!force){
+  console.log('Final archive run armed; waiting for 23:59 Moscow time.');
+  while(true){
+    now=getMoscowParts();
+    if(!isLastDayOfMonth(now)||now.hour!==23){
+      console.log('Final run started too late; keeping the latest earlier backup instead of risking next-month data.');
+      process.exit(0);
+    }
+    if(now.minute>=59)break;
+    const secondsLeft=Math.max(1,(59-now.minute)*60-now.second);
+    await sleep(Math.min(60_000,secondsLeft*1000));
+  }
+}
+
+now=getMoscowParts();
+const csvResponse=await fetchWithRetry(CSV_URL);
+let timeResponse=null;
+try{timeResponse=await fetchWithRetry(UPDATE_TIME_URL,3)}catch(error){
+  console.warn(`Update-time request failed; snapshot will use the date available in the main CSV: ${error.message}`);
+}
+const csvText=await csvResponse.text();
+const rows=parseCSV(csvText);
+const requiredHeaders=['plus_kubki','obchie_kubki','top_club','top10','obnova'];
+if(!rows.length||!requiredHeaders.every(header=>Object.prototype.hasOwnProperty.call(rows[0],header))||!clean(rows[0]?.plus_kubki)){
+  throw new Error('Sheet returned no usable monthly data or required columns are missing.');
+}
+if(timeResponse&&rows[1]){
   const time=(await timeResponse.text()).trim().replace(/^"|"$/g,'').replace(/""/g,'"');
   if(time)rows[1].obnova=time;
 }
