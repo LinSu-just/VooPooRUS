@@ -249,7 +249,7 @@ function liveRowsStillBelongToPreviousMonth(rows){
   const monthlyTotalStillLooksOld=previousPlus>100&&currentPlus>=previousPlus*0.5;
   const leaderStillLooksOld=currentLeader&&previousLeader&&currentLeader===previousLeader&&
     previousLeaderValue>0&&currentLeaderValue>=previousLeaderValue*0.5;
-  return monthlyTotalStillLooksOld&&leaderStillLooksOld;
+  return monthlyTotalStillLooksOld||leaderStillLooksOld;
 }
 
 function scheduleMoscowMidnightReload(){
