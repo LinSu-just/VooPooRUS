@@ -14,7 +14,6 @@ function getMoscowDateParts(date=new Date()){
   return {year:+parts.year,month:+parts.month,day:+parts.day,hour:+parts.hour,minute:+parts.minute,second:+parts.second};
 }
 const getCurrentMonthIndex=()=>getMoscowDateParts().month-1;
-const monthKey=(year,monthIndex)=>`${year}-${String(monthIndex+1).padStart(2,'0')}`;
 
 function parseCSV(text){
   const rows=[]; let row=[],cell='',quoted=false;
@@ -92,12 +91,30 @@ function render(rows){
 }
 
 let dataLoadStarted=false;
-async function loadData(){
-  if(dataLoadStarted){if(liveRows.length)render(liveRows);return}
+async function loadData({force=false}={}){
+  if(dataLoadStarted&&!force){if(liveRows.length)render(liveRows);return}
   dataLoadStarted=true;
   const status=document.getElementById('status');
   status.hidden=false;status.textContent='Получаем свежие данные…';status.className='status';
-  try{const response=await fetch(`${CSV_URL}&_=${Date.now()}`,{cache:'no-store'});if(!response.ok)throw new Error(response.status);const rows=parseCSV(await response.text());const updateTime=await fetchUpdateTime();if(rows[1]&&updateTime)rows[1].obnova=updateTime;liveRows=rows;if(activeMonthIndex===getCurrentMonthIndex())render(rows);status.textContent='Данные обновлены из бота @VooPooRUS_bot';status.className='status ok';setTimeout(()=>status.remove(),3500)}
+  try{
+    const response=await fetch(`${CSV_URL}&_=${Date.now()}`,{cache:'no-store'});
+    if(!response.ok)throw new Error(response.status);
+    const rows=parseCSV(await response.text());
+    const updateTime=await fetchUpdateTime();
+    if(rows[1]&&updateTime)rows[1].obnova=updateTime;
+    if(liveRowsStillBelongToPreviousMonth(rows)){
+      dataLoadStarted=false;
+      status.textContent='Новый месяц начался — ждём обновление таблицы…';
+      status.className='status';
+      setTimeout(()=>loadData({force:true}),15000);
+      return;
+    }
+    liveRows=rows;
+    if(activeMonthIndex===getCurrentMonthIndex())render(rows);
+    status.textContent='Данные обновлены из бота @VooPooRUS_bot';
+    status.className='status ok';
+    setTimeout(()=>status.remove(),3500);
+  }
   catch(error){
     const tag=document.createElement('script');
     tag.src=JSONP_URL; tag.onerror=()=>{status.textContent='Не удалось прочитать таблицу. Проверьте доступ по ссылке.';status.className='status error'};
@@ -108,18 +125,42 @@ async function loadData(){
 window.handleSheetData=async function(response){
   const headers=response.table.cols.map(c=>c.label);
   const rows=response.table.rows.map(row=>Object.fromEntries(headers.map((h,i)=>[h,row.c[i]?.f??row.c[i]?.v??''])));
-  const updateTime=await fetchUpdateTime();if(rows[1]&&updateTime)rows[1].obnova=updateTime;liveRows=rows;if(activeMonthIndex===getCurrentMonthIndex())render(rows);
-  const status=document.getElementById('status');status.textContent='Данные обновлены из бота @VooPooRUS_bot';status.className='status ok';setTimeout(()=>status.remove(),3500);
+  const updateTime=await fetchUpdateTime();
+  if(rows[1]&&updateTime)rows[1].obnova=updateTime;
+  const status=document.getElementById('status');
+  if(liveRowsStillBelongToPreviousMonth(rows)){
+    dataLoadStarted=false;
+    status.hidden=false;
+    status.textContent='Новый месяц начался — ждём обновление таблицы…';
+    status.className='status';
+    setTimeout(()=>loadData({force:true}),15000);
+    return;
+  }
+  liveRows=rows;
+  if(activeMonthIndex===getCurrentMonthIndex())render(rows);
+  status.textContent='Данные обновлены из бота @VooPooRUS_bot';
+  status.className='status ok';
+  setTimeout(()=>status.remove(),3500);
 };
 
 const homeView=document.getElementById('home');
 const monthView=document.getElementById('monthView');
 const capitalize=value=>value.charAt(0).toUpperCase()+value.slice(1);
 let autoHistoricalMonths={};
-const archivesReady=fetch(`data/auto-archives.json?_=${Date.now()}`,{cache:'no-store'})
-  .then(response=>response.ok?response.json():{})
-  .then(data=>{autoHistoricalMonths=data&&typeof data==='object'?data:{}})
-  .catch(()=>{autoHistoricalMonths={}});
+async function readArchiveSource(url){
+  try{
+    const response=await fetch(`${url}${url.includes('?')?'&':'?'}_=${Date.now()}`,{cache:'no-store'});
+    if(!response.ok)return {};
+    const data=await response.json();
+    return data&&typeof data==='object'?data:{};
+  }catch{return {}}
+}
+const archivesReady=Promise.all([
+  readArchiveSource('data/auto-archives.json'),
+  readArchiveSource('https://raw.githubusercontent.com/LinSu-just/VooPooRUS/main/data/auto-archives.json')
+]).then(([pagesArchive,rawArchive])=>{
+  autoHistoricalMonths={...pagesArchive,...rawArchive};
+});
 const historicalMonths={
   2:{name:'март',where:'марте',start:'10.03.2026 · 01:29:53',updated:'01.04.2026 · 00:02:34',plus:431353,total:7353533,
     topClubs:[['VooPooFamily #2',89889],['VooPooFamily #5',85816],['VooPooFamily #8',62779]],antiClub:['VooPooFamily #7',19072],
@@ -184,6 +225,31 @@ function getHistoricalMonth(monthIndex){
   const suffix=`-${String(monthIndex+1).padStart(2,'0')}`;
   const latestKey=Object.keys(autoHistoricalMonths).filter(key=>key.endsWith(suffix)).sort().at(-1);
   return (latestKey&&autoHistoricalMonths[latestKey])||historicalMonths[monthIndex]||null;
+}
+
+function liveRowsStillBelongToPreviousMonth(rows){
+  const now=getMoscowDateParts();
+  if(now.day!==1||now.hour!==0||now.minute>15)return false;
+  const previousMonthIndex=(now.month+10)%12;
+  const previous=getHistoricalMonth(previousMonthIndex);
+  if(!previous)return false;
+
+  const first=rows[0]||{};
+  const toNumber=value=>{
+    const parsed=Number(String(value??'').replace(/[\s\u00a0]/g,'').replace(',','.'));
+    return Number.isFinite(parsed)?parsed:0;
+  };
+  const currentPlus=toNumber(first.plus_kubki);
+  const previousPlus=toNumber(previous.plus);
+  const currentLeader=String(first.top10||first.top_push||'').trim();
+  const previousLeader=String(previous.top10?.[0]?.[0]||previous.pushers?.[0]?.[0]||'').trim();
+  const currentLeaderValue=toNumber(first.top1010||first.top_push77);
+  const previousLeaderValue=toNumber(previous.top10?.[0]?.[1]||previous.pushers?.[0]?.[1]);
+
+  const monthlyTotalStillLooksOld=previousPlus>100&&currentPlus>=previousPlus*0.5;
+  const leaderStillLooksOld=currentLeader&&previousLeader&&currentLeader===previousLeader&&
+    previousLeaderValue>0&&currentLeaderValue>=previousLeaderValue*0.5;
+  return monthlyTotalStillLooksOld&&leaderStillLooksOld;
 }
 
 function scheduleMoscowMidnightReload(){
