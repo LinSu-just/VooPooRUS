@@ -4,7 +4,17 @@ const JSONP_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tq
 const UPDATE_TIME_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&range=BF3:BF3`;
 const monthNames = ['январь','февраль','март','апрель','май','июнь','июль','август','сентябрь','октябрь','ноябрь','декабрь'];
 const monthWhere = ['январе','феврале','марте','апреле','мае','июне','июле','августе','сентябре','октябре','ноябре','декабре'];
-const CURRENT_MONTH_INDEX = 10;
+const MOSCOW_TIME_ZONE = 'Europe/Moscow';
+
+function getMoscowDateParts(date=new Date()){
+  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{
+    timeZone:MOSCOW_TIME_ZONE,year:'numeric',month:'2-digit',day:'2-digit',
+    hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
+  }).formatToParts(date).filter(part=>part.type!=='literal').map(part=>[part.type,part.value]));
+  return {year:+parts.year,month:+parts.month,day:+parts.day,hour:+parts.hour,minute:+parts.minute,second:+parts.second};
+}
+const getCurrentMonthIndex=()=>getMoscowDateParts().month-1;
+const monthKey=(year,monthIndex)=>`${year}-${String(monthIndex+1).padStart(2,'0')}`;
 
 function parseCSV(text){
   const rows=[]; let row=[],cell='',quoted=false;
@@ -51,8 +61,8 @@ function render(rows){
   const first=rows[0]||{};
   set('plusKubki',fmt(first.plus_kubki)); set('allKubki',fmt(first.obchie_kubki));
   const updateStamp=formatSheetDateTime(first.obnova,rows[1]?.obnova);
-  const now=new Date();
-  set('updateDate',updateStamp); set('liveUpdateDate',updateStamp); set('startDate',`01.${String(now.getMonth()+1).padStart(2,'0')}.${now.getFullYear()} 00:00:00`);
+  const moscowNow=getMoscowDateParts();
+  set('updateDate',updateStamp); set('liveUpdateDate',updateStamp); set('startDate',`01.${String(moscowNow.month).padStart(2,'0')}.${moscowNow.year} 00:00:00`);
   document.getElementById('topClubs').innerHTML=ranked(rows.slice(0,3).map(r=>[r.top_club,r.top_club77]));
   set('antiClub',first.antitop_club); set('antiClubValue',fmt(first.antitop_club77));
   const realClubRows=rows.filter(r=>{
@@ -87,7 +97,7 @@ async function loadData(){
   dataLoadStarted=true;
   const status=document.getElementById('status');
   status.hidden=false;status.textContent='Получаем свежие данные…';status.className='status';
-  try{const response=await fetch(`${CSV_URL}&_=${Date.now()}`,{cache:'no-store'});if(!response.ok)throw new Error(response.status);const rows=parseCSV(await response.text());const updateTime=await fetchUpdateTime();if(rows[1]&&updateTime)rows[1].obnova=updateTime;liveRows=rows;if(activeMonthIndex===CURRENT_MONTH_INDEX)render(rows);status.textContent='Данные обновлены из бота @VooPooRUS_bot';status.className='status ok';setTimeout(()=>status.remove(),3500)}
+  try{const response=await fetch(`${CSV_URL}&_=${Date.now()}`,{cache:'no-store'});if(!response.ok)throw new Error(response.status);const rows=parseCSV(await response.text());const updateTime=await fetchUpdateTime();if(rows[1]&&updateTime)rows[1].obnova=updateTime;liveRows=rows;if(activeMonthIndex===getCurrentMonthIndex())render(rows);status.textContent='Данные обновлены из бота @VooPooRUS_bot';status.className='status ok';setTimeout(()=>status.remove(),3500)}
   catch(error){
     const tag=document.createElement('script');
     tag.src=JSONP_URL; tag.onerror=()=>{status.textContent='Не удалось прочитать таблицу. Проверьте доступ по ссылке.';status.className='status error'};
@@ -98,14 +108,18 @@ async function loadData(){
 window.handleSheetData=async function(response){
   const headers=response.table.cols.map(c=>c.label);
   const rows=response.table.rows.map(row=>Object.fromEntries(headers.map((h,i)=>[h,row.c[i]?.f??row.c[i]?.v??''])));
-  const updateTime=await fetchUpdateTime();if(rows[1]&&updateTime)rows[1].obnova=updateTime;liveRows=rows;if(activeMonthIndex===CURRENT_MONTH_INDEX)render(rows);
+  const updateTime=await fetchUpdateTime();if(rows[1]&&updateTime)rows[1].obnova=updateTime;liveRows=rows;if(activeMonthIndex===getCurrentMonthIndex())render(rows);
   const status=document.getElementById('status');status.textContent='Данные обновлены из бота @VooPooRUS_bot';status.className='status ok';setTimeout(()=>status.remove(),3500);
 };
 
 const homeView=document.getElementById('home');
 const monthView=document.getElementById('monthView');
 const capitalize=value=>value.charAt(0).toUpperCase()+value.slice(1);
-const isUnavailableMonth=monthIndex=>monthIndex===0||monthIndex===1||monthIndex>CURRENT_MONTH_INDEX;
+let autoHistoricalMonths={};
+const archivesReady=fetch(`data/auto-archives.json?_=${Date.now()}`,{cache:'no-store'})
+  .then(response=>response.ok?response.json():{})
+  .then(data=>{autoHistoricalMonths=data&&typeof data==='object'?data:{}})
+  .catch(()=>{autoHistoricalMonths={}});
 const historicalMonths={
   2:{name:'март',where:'марте',start:'10.03.2026 · 01:29:53',updated:'01.04.2026 · 00:02:34',plus:431353,total:7353533,
     topClubs:[['VooPooFamily #2',89889],['VooPooFamily #5',85816],['VooPooFamily #8',62779]],antiClub:['VooPooFamily #7',19072],
@@ -166,6 +180,21 @@ const historicalMonths={
     clubPushers:[['#1','VPF|VooPooRUS',4090],['#2','VPF | Sava',5507],['#3','VPF | FASTER',10083],['#4','VPF | Dark',3545],['#5','VPF|🖤Hyunlix🖤',6986],['#6','VPF|monolit?',6229],['#7','VPF|Lim0n4i3',2541],['#8','VPF|ごめんね少年🕊️🥀',7855],['#9','VPF | ZêRøX',12971],['#10','VPF|Hisa !!',1875]],tournament:[]}
 };
 
+function getHistoricalMonth(monthIndex){
+  const suffix=`-${String(monthIndex+1).padStart(2,'0')}`;
+  const latestKey=Object.keys(autoHistoricalMonths).filter(key=>key.endsWith(suffix)).sort().at(-1);
+  return (latestKey&&autoHistoricalMonths[latestKey])||historicalMonths[monthIndex]||null;
+}
+
+function scheduleMoscowMidnightReload(){
+  const now=getMoscowDateParts();
+  const nextMidnightUtc=Date.UTC(now.year,now.month-1,now.day,21,0,2);
+  let delay=nextMidnightUtc-Date.now();
+  if(delay<=0)delay=60_000;
+  setTimeout(()=>location.reload(),Math.min(delay,2_147_000_000));
+}
+scheduleMoscowMidnightReload();
+
 function renderHistorical(data){
   set('startDate',data.start);set('updateDate',data.updated);set('liveUpdateDate',data.updated);
   set('plusKubki',fmt(data.plus));set('allKubki',fmt(data.total));
@@ -186,20 +215,23 @@ function renderHistorical(data){
   if((data.tournament||[]).length){set('tournamentTitle',`Победители турнира за ${data.name}`);document.getElementById('tournamentText').innerHTML=data.tournament.map((team,i)=>`<b>${i+1} место</b> · ${team}`).join('<br>');set('tournamentState','ЗАВЕРШЁН')}
   else{set('tournamentTitle',`Итоги турнира за ${data.name} не указаны`);set('tournamentText','В таблице нет данных о победителях турнира.');set('tournamentState','НЕТ ДАННЫХ')}
 }
-function openMonth(monthIndex,{historyUpdate=true}={}){
+async function openMonth(monthIndex,{historyUpdate=true}={}){
+  await archivesReady;
   activeMonthIndex=monthIndex;
   const month=monthNames[monthIndex];
+  const currentMonthIndex=getCurrentMonthIndex();
+  const isCurrent=monthIndex===currentMonthIndex;
+  const historical=isCurrent?null:getHistoricalMonth(monthIndex);
+  const unavailable=!isCurrent&&!historical;
   document.querySelector('.months .active')?.classList.remove('active');
   const selected=document.querySelector(`.months button[data-month="${monthIndex}"]`);
   selected?.classList.add('active'); selected?.scrollIntoView({behavior:'smooth',inline:'center',block:'nearest'});
   set('monthName',month); set('viewMonthLabel',capitalize(month));
-  const unavailable=isUnavailableMonth(monthIndex);
   monthView.classList.toggle('month-unavailable',unavailable);
-  const historical=historicalMonths[monthIndex];
   monthView.classList.remove('month-archive');
   document.body.classList.remove('archive-open');
   if(historical)renderHistorical(historical);
-  if(monthIndex===CURRENT_MONTH_INDEX&&!historical&&!unavailable){
+  if(isCurrent&&!unavailable){
     set('dataBadge',`LIVE · ${month.toUpperCase()}`);set('dataTitle','Свежая статистика VPF');set('dataSubtitle','Данные автоматически загружаются из бота и Google Таблицы');
     set('clubsChapterTitle',`Кто отличился в ${monthWhere[monthIndex]}`);set('nominationsTitle',`НОМИНАЦИИ · ${month.toUpperCase()}`);
     set('tournamentTitle',`Турнир за ${month} ещё продолжается`);set('tournamentText','Победители появятся здесь сразу после публикации результатов.');set('tournamentState','СКОРО');
@@ -235,7 +267,7 @@ if(matchMedia('(pointer:fine)').matches){
 }
 monthRail?.addEventListener('wheel',event=>{if(Math.abs(event.deltaY)>Math.abs(event.deltaX)){event.preventDefault();monthRail.scrollLeft+=event.deltaY}},{passive:false});
 monthRail?.addEventListener('click',event=>{if(railMoved){event.preventDefault();event.stopPropagation();railMoved=false}},true);
-document.querySelector('.hero-cta')?.addEventListener('click',()=>openMonth(CURRENT_MONTH_INDEX));
+document.querySelector('.hero-cta')?.addEventListener('click',()=>openMonth(getCurrentMonthIndex()));
 document.querySelector('.brand')?.addEventListener('click',event=>{event.preventDefault();showHome()});
 document.getElementById('backHome')?.addEventListener('click',()=>showHome());
 window.addEventListener('popstate',()=>{const match=location.hash.match(/^#month-(\d{1,2})$/);match?openMonth(Math.min(11,Math.max(0,+match[1]-1)),{historyUpdate:false}):showHome({historyUpdate:false})});
